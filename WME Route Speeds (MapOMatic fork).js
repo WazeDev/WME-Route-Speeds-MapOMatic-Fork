@@ -2,7 +2,7 @@
 // @name         WME Route Speeds (MapOMatic fork)
 // @description  Shows segment speeds in a route.
 // @include      /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor\/?.*$/
-// @version      2026.11.22.0
+// @version      2026.12.21.0
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @namespace    https://greasyfork.org/en/scripts/369630-wme-route-speeds-mapomatic-fork
@@ -143,6 +143,7 @@
     };
 
     let sdk;
+    let initializationStarted = false;
 
     let topCountry = {id: null};
 
@@ -176,20 +177,21 @@
     //--------------------------------------------------------------------------
     // Script startup functions
 
-    function onSDKInitialized() {
-        sdk = getWmeSdk({scriptId: SCRIPT_ID, scriptName: SCRIPT_SHORT_NAME});
-        if (sdk.State.isReady()) {
+    async function onSDKInitialized() {
+        sdk = getWmeSdk({scriptId: SCRIPT_ID, scriptName: SCRIPT_SHORT_NAME, mode: "async"});
+        sdk.Events.once({ eventName: "wme-ready" }).then(onWMEReady);
+        if (await sdk.State.isReady()) {
             onWMEReady();
         } else {
             log("Waiting for WME...");
-            sdk.Events.once({ eventName: "wme-ready" }).then(onWMEReady);
         }
     }
 
     function onWMEReady() {
+        if (initializationStarted) return;
+        initializationStarted = true;
         log("Initializing...");
         initializeScript();
-        log(SCRIPT_VERSION + " loaded.");
         startScriptUpdateMonitor();
     }
 
@@ -205,18 +207,25 @@
         } else {
             if (tries == 0) {
                 log("Waiting for WazeWrap...");
-            } else if (tries >= 60) {
-                warn("WazeWrap loading failed after 60 tries. Script updates will not be detected.");
+            } else if (tries > 8) {
+                warn("WazeWrap loading failed. Script updates will not be detected.");
                 return;
             }
-            setTimeout(startScriptUpdateMonitor, 500, tries + 1);
+            setTimeout(startScriptUpdateMonitor, 250 * 2 ** tries, tries + 1);
         }
     }
 
-    function initializeScript() {
-        let addon = document.createElement('section');
-        addon.id = SCRIPT_ID + "-addon";
-        addon.innerHTML = '<div id="' + SCRIPT_ID + '-sidepanel" style="margin:0px; width:auto; position:relative; z-index:6;">' +
+    async function initializeScript() {
+        $('head').append([
+            '<style>',
+            'label[for^="' + SCRIPT_ID + '-"] { margin-right: 10px;padding-left: 19px; }',
+            '.hidden { display:none; }',
+            '</style>'
+        ].join('\n'));
+
+        let tab = await sdk.Sidebar.registerScriptTab();
+        tab.tabLabel.innerHTML = '<span id="' + SCRIPT_ID + '-tab-label">' + SCRIPT_SHORT_NAME + '</span>';
+        tab.tabPane.innerHTML = '<div id="' + SCRIPT_ID + '-sidepanel" style="margin:0px; width:auto; position:relative; z-index:6;">' +
             '<div style="margin-bottom:4px; padding:0px;"><a href="https://greasyfork.org/en/scripts/369630" target="_blank"><span style="font-weight:bold; text-decoration:underline">WME Route Speeds</span></a>' +
             '<span style="margin-left:6px; color:#888; font-size:11px;">v' + SCRIPT_VERSION + '</span>' +
             '</div>' +
@@ -410,32 +419,55 @@
             '</style>' +
             '</div>';
 
-        /* var userTabs = getId('user-info');
-        var navTabs = getElementsByClassName('nav-tabs', userTabs)[0];
-        var tabContent = getElementsByClassName('tab-content', userTabs)[0];
+        resetRoutingOptions();
+        loadRouteSpeedsOptions();
 
-        newtab = document.createElement('li');
-        newtab.innerHTML = '<a id=sidepanel-routespeeds href="#sidepanel-routespeeds" data-toggle="tab" style="" >Route Speeds</a>';
-        navTabs.appendChild(newtab);
+        if (!options.enableScript) getByID('sidepanel').style.color = "#A0A0A0";
 
-        addon.id = "sidepanel-routespeeds";
-        addon.className = "tab-pane";
-        tabContent.appendChild(addon); */
+        getByID('enablescript').onclick = clickEnableScript;
+        getByID('remember-enabled').onclick = changeRememberEnabled;
+        getByID('require-tab').onclick = clickRequireTab;
+        getByID('clear-selection').onclick = clickClearSelection;
+        getByID('showLabels').onclick = clickShowLabels;
+        getByID('showSpeeds').onclick = clickShowSpeeds;
+        getByID('usemiles').onclick = clickUseMiles;
+        getByID('routetext').onclick = clickShowRouteText;
+        getByID('getalternatives').onclick = clickGetAlternatives;
+        getByID('maxroutes').onchange = clickMaxRoutes;
+        getByID('livetraffic').onclick = clickLiveTraffic;
+        getByID('avoidtolls').onclick = clickAvoidTolls;
+        getByID('avoidfreeways').onclick = clickAvoidFreeways;
+        getByID('unpaved-rule').onchange = changeUnpavedRule;
+        getByID('routetype').onchange = clickRouteType;
+        getByID('allowuturns').onclick = clickAllowUTurns;
+        getByID('sortresults').onclick = clickSortResults;
+        getByID('userbs').onclick = clickUseRBS;
+        getByID('avoiddifficult').onclick = clickAvoidDifficult;
+        getByID('avoidferries').onclick = clickAvoidFerries;
+        getByID('vehicletype').onchange = clickVehicleType;
+        getByID('sortby').onchange = changeSortBy;
 
-        $('head').append([
-            '<style>',
-            'label[for^="' + SCRIPT_ID + '-"] { margin-right: 10px;padding-left: 19px; }',
-            '.hidden { display:none; }',
-            '</style>'
-        ].join('\n'));
+        getByID('sidepanel-a').onkeydown = enterAB;
+        getByID('sidepanel-b').onkeydown = enterAB;
 
-        sdk.Sidebar.registerScriptTab().then((tab) => {
-            tab.tabLabel.innerHTML = '<span id="' + SCRIPT_ID + '-tab-label">' + SCRIPT_SHORT_NAME + '</span>';
-            tab.tabPane.innerHTML = addon.innerHTML;
-            onTabCreated();
-        });
+        getByID('button-livemap').onclick = livemapRouteClick;
+        getByID('button-reverse').onclick = clickReverseRoute;
+        getByID('reset-routing-options').onclick = resetRoutingOptionsClick;
+
+        getByID('hour').onchange = hourChange;
+        getByID('day').onchange = dayChange;
+
+        getByID('button-A').onclick = clickA;
+        getByID('button-B').onclick = clickB;
+
+        await Promise.all([updateTopCountry(), createMarkerLayer(), createRouteLayer()]);
 
         window.addEventListener("beforeunload", saveRouteSpeedsOptions, true);
+        log(SCRIPT_VERSION + " loaded.");
+
+        if (options.enableScript) {
+            startScriptFunctions()
+        }
     }
 
     function getCheckboxHtml(idSuffix, text, title, divCss = {}, labelCss = {}) {
@@ -500,56 +532,8 @@
         getByID('sortby').value = options.sortBy;
     }
 
-    function onTabCreated() {
-        resetRoutingOptions();
-        loadRouteSpeedsOptions();
-
-        if (!options.enableScript) getByID('sidepanel').style.color = "#A0A0A0";
-        else getByID('sidepanel').style.color = "";
-
-        getByID('enablescript').onclick = clickEnableScript;
-        getByID('remember-enabled').onclick = changeRememberEnabled;
-        getByID('require-tab').onclick = clickRequireTab;
-        getByID('clear-selection').onclick = clickClearSelection;
-        getByID('showLabels').onclick = clickShowLabels;
-        getByID('showSpeeds').onclick = clickShowSpeeds;
-        getByID('usemiles').onclick = clickUseMiles;
-        getByID('routetext').onclick = clickShowRouteText;
-        getByID('getalternatives').onclick = clickGetAlternatives;
-        getByID('maxroutes').onchange = clickMaxRoutes;
-        getByID('livetraffic').onclick = clickLiveTraffic;
-        getByID('avoidtolls').onclick = clickAvoidTolls;
-        getByID('avoidfreeways').onclick = clickAvoidFreeways;
-        getByID('unpaved-rule').onchange = changeUnpavedRule;
-        getByID('routetype').onchange = clickRouteType;
-        getByID('allowuturns').onclick = clickAllowUTurns;
-        getByID('sortresults').onclick = clickSortResults;
-        getByID('userbs').onclick = clickUseRBS;
-        getByID('avoiddifficult').onclick = clickAvoidDifficult;
-        getByID('avoidferries').onclick = clickAvoidFerries;
-        getByID('vehicletype').onchange = clickVehicleType;
-        getByID('sortby').onchange = changeSortBy;
-
-        getByID('sidepanel-a').onkeydown = enterAB;
-        getByID('sidepanel-b').onkeydown = enterAB;
-
-        getByID('button-livemap').onclick = livemapRouteClick;
-        getByID('button-reverse').onclick = clickReverseRoute;
-        getByID('reset-routing-options').onclick = resetRoutingOptionsClick;
-
-        getByID('hour').onchange = hourChange;
-        getByID('day').onchange = dayChange;
-
-        getByID('button-A').onclick = clickA;
-        getByID('button-B').onclick = clickB;
-
-        updateTopCountry();
-        sdk.Events.on({
-            eventName: "wme-map-data-loaded",
-            eventHandler: onMapDataLoaded
-        });
-
-        sdk.Map.addLayer({
+    async function createMarkerLayer() {
+        await sdk.Map.addLayer({
             layerName: MARKER_LAYER_NAME,
             styleRules: [
                 {
@@ -576,17 +560,10 @@
                 },
             ],
         });
-        sdk.Events.trackLayerEvents({layerName: MARKER_LAYER_NAME});
-        sdk.Events.on({
-            eventName: "wme-layer-feature-mouse-enter",
-            eventHandler: mouseEnterHandler
-        });
-        sdk.Events.on({
-            eventName: "wme-layer-feature-mouse-leave",
-            eventHandler: mouseLeaveHandler
-        });
+    }
 
-        sdk.Map.addLayer({
+    async function createRouteLayer() {
+        await sdk.Map.addLayer({
             layerName: ROUTE_LAYER_NAME,
             styleRules: [{
                 style: {
@@ -610,16 +587,10 @@
                 getFontColor: ({feature}) => feature.properties.fontColor
             }
         });
-        sdk.Events.on({
-            eventName: "wme-map-move-end",
-            eventHandler: onMapMoveEnd
-        });
-
-        window.setInterval(loopWMERouteSpeeds, 500);
     }
 
-    function updateTopCountry() {
-        let newTopCountry = sdk.DataModel.Countries.getTopCountry();
+    async function updateTopCountry() {
+        let newTopCountry = await sdk.DataModel.Countries.getTopCountry();
         if (newTopCountry && newTopCountry.id != topCountry.id) {
             topCountry = newTopCountry;
             buildPassesDiv();
@@ -684,7 +655,7 @@
     //--------------------------------------------------------------------------
     // Main loop function
 
-    function loopWMERouteSpeeds() {
+    async function loopWMERouteSpeeds() {
         if (!options.enableScript) return;
 
         let tabOpenedOnce = $('#user-tabs #' + SCRIPT_ID + '-tab-label').parent().parent().attr('aria-expanded') == "true";
@@ -692,17 +663,18 @@
         if (tabOpenedOnce) {
             if (tabStatus !== 2) {
                 tabStatus = 2;
-                sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: true});
-                sdk.Map.setLayerVisibility({layerName: ROUTE_LAYER_NAME, visibility: true});
-                reorderLayers(1);
+                await Promise.all([sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: true}),
+                                   sdk.Map.setLayerVisibility({layerName: ROUTE_LAYER_NAME, visibility: true})]);
+                reorderLayers(false);
             }
         } else {
             if (tabStatus !== 1) {
                 tabStatus = 1;
-                sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: false});
-                sdk.Map.setLayerVisibility({layerName: ROUTE_LAYER_NAME, visibility: false});
-                reorderLayers(0);
+                await Promise.all([sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: false}),
+                                   sdk.Map.setLayerVisibility({layerName: ROUTE_LAYER_NAME, visibility: false})]);
+                reorderLayers(true);
             }
+            setTimeout(loopWMERouteSpeeds, 500);
             return;
         }
 
@@ -722,35 +694,37 @@
             }
         }
 
-        let selection = sdk.Editing.getSelection();
+        let selection = await sdk.Editing.getSelection();
         let selectedIDs = [];
         if (selection !== null && selection.objectType == "segment") selectedIDs = selection.ids;
         if (selectedIDs.length == 2 && (tabOpen || !options.requireTab)) {
             if (!twoSegmentsSelected) {
                 twoSegmentsSelected = true;
-                let midpointA = getSegmentMidpoint(selectedIDs[0]);
-                let midpointB = getSegmentMidpoint(selectedIDs[selectedIDs.length - 1]);
+                let midpointA = await getSegmentMidpoint(selectedIDs[0]);
+                let midpointB = await getSegmentMidpoint(selectedIDs[selectedIDs.length - 1]);
                 if (getByID('sidepanel-a') !== undefined) {
                     getByID('sidepanel-a').value = midpointA[0].toFixed(6) + ", " + midpointA[1].toFixed(6);
                     getByID('sidepanel-b').value = midpointB[0].toFixed(6) + ", " + midpointB[1].toFixed(6);
                 }
-                createMarkers(midpointA[0], midpointA[1], midpointB[0], midpointB[1]);
-                requestRouteFromLiveMap(options.clearSelection);
+                await createMarkers(midpointA[0], midpointA[1], midpointB[0], midpointB[1]);
+                await requestRouteFromLiveMap(options.clearSelection);
             }
         } else if (selectedIDs.length == 1) {
             if (twoSegmentsSelected) {
                 twoSegmentsSelected = false;
-                sdk.Map.removeAllFeaturesFromLayer({layerName: ROUTE_LAYER_NAME});
+                await sdk.Map.removeAllFeaturesFromLayer({layerName: ROUTE_LAYER_NAME});
                 getByID('summaries').style.visibility = 'hidden';
             }
         }
 
         if (!z17_reached) {
-            if (sdk.Map.getZoomLevel() >= 17) {
+            if (await sdk.Map.getZoomLevel() >= 17) {
                 z17_reached = true;
-                switchRoute();
+                await switchRoute();
             }
         }
+
+        setTimeout(loopWMERouteSpeeds, 500);
     }
 
     //--------------------------------------------------------------------------
@@ -766,8 +740,8 @@
         console.error(SCRIPT_SHORT_NAME + ":", msg);
     };
 
-    function getRoutingManager() {
-        let region = sdk.Settings.getRegionCode();
+    async function getRoutingManager() {
+        let region = await sdk.Settings.getRegionCode();
         if (region == "usa") {
             return 'https://routing-livemap-am.waze.com/RoutingManager/routingRequest';
         } else if (region == "il") {
@@ -777,8 +751,8 @@
         }
     }
 
-    function getSegmentMidpoint(id) {
-        let geometry = sdk.DataModel.Segments.getById({segmentId: id}).geometry;
+    async function getSegmentMidpoint(id) {
+        let geometry = (await sdk.DataModel.Segments.getById({segmentId: id})).geometry;
         return turf.along(geometry, turf.length(geometry) / 2).geometry.coordinates;
     }
 
@@ -825,15 +799,15 @@
         else return hours + ':' + String(minutes).padStart(2, '0') + ':' + String(seconds).padStart(2, '0');
     }
 
-    function createMarkers(lon1, lat1, lon2, lat2) {
-        sdk.Map.removeAllFeaturesFromLayer({layerName: MARKER_LAYER_NAME});
-        placeMarker("A", lon1, lat1);
-        placeMarker("B", lon2, lat2);
-        sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: true});
+    async function createMarkers(lon1, lat1, lon2, lat2) {
+        await sdk.Map.removeAllFeaturesFromLayer({layerName: MARKER_LAYER_NAME});
+        await placeMarker("A", lon1, lat1);
+        await placeMarker("B", lon2, lat2);
+        await sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: true});
         getByID("marker-click-explanation").style.display = "block";
     }
 
-    function placeMarker(id, lon, lat) {
+    async function placeMarker(id, lon, lat) {
         if (id == "A") {
             pointA.lon = lon;
             pointA.lat = lat;
@@ -841,7 +815,7 @@
             pointB.lon = lon;
             pointB.lat = lat;
         }
-        sdk.Map.addFeatureToLayer({
+        await sdk.Map.addFeatureToLayer({
             layerName: MARKER_LAYER_NAME,
             feature: {
                 id: id,
@@ -857,9 +831,9 @@
         });
     }
 
-    function moveMarker(id, lon, lat) {
-        sdk.Map.removeFeatureFromLayer({layerName: MARKER_LAYER_NAME, featureId: id});
-        placeMarker(id, lon, lat);
+    async function moveMarker(id, lon, lat) {
+        await sdk.Map.removeFeatureFromLayer({layerName: MARKER_LAYER_NAME, featureId: id});
+        await placeMarker(id, lon, lat);
     }
 
     function routeRevisitsAnyNode(routeIndex) {
@@ -1061,7 +1035,7 @@
         return difference;
     }
 
-    function requestRouteFromLiveMap(clearSelection) {
+    async function requestRouteFromLiveMap(clearSelection) {
         var atTime = getTimeDifference();
         var numRoutes = Math.min(10, options.getAlternatives ? options.maxRoutes : 1);
         var routeType = (options.routeType === 3) ? "TIME" : "HISTORIC_TIME";
@@ -1099,7 +1073,7 @@
         else if (avoidTrails) { opt.put("AVOID_TRAILS", true); }
         else { opt.put("AVOID_LONG_TRAILS", false); }
 
-        var url = getRoutingManager();
+        var url = await getRoutingManager();
         let expressPass = options.passes.map(key => key);
         var data = {
             from: "x:" + pointA.lon + " y:" + pointA.lat,
@@ -1214,7 +1188,7 @@
         return total;
     }
 
-    function switchRoute() {
+    async function switchRoute() {
         for (let i = 0; i < routesShown.length; i++) {
             let summary = getByID('summary-' + i);
             summary.className = (routeSelected == i) ? SCRIPT_ID + (routesShown[i].response.hovIndex == -1 ? '_summary_selected' : '_summary_hov_selected') : SCRIPT_ID + (routesShown[i].response.hovIndex == -1 ? '_summary_normal' : '_summary_hov');
@@ -1223,21 +1197,21 @@
         let z;
         for (let name of SCRIPT_LAYERS_TO_COVER) {
             try {
-                baseZIndex = Math.max(baseZIndex, sdk.Map.getLayerZIndex({layerName: name}));
+                baseZIndex = Math.max(baseZIndex, await sdk.Map.getLayerZIndex({layerName: name}));
             } catch (ex) {}
         }
-        let routeLayerZIndex = sdk.Map.getLayerZIndex({layerName: ROUTE_LAYER_NAME});
+        let routeLayerZIndex = await sdk.Map.getLayerZIndex({layerName: ROUTE_LAYER_NAME});
         if (routeLayerZIndex < baseZIndex) {
-            sdk.Map.setLayerZIndex({layerName: ROUTE_LAYER_NAME, zIndex: baseZIndex + 1});
+            await sdk.Map.setLayerZIndex({layerName: ROUTE_LAYER_NAME, zIndex: baseZIndex + 1});
         } else {
             baseZIndex = routeLayerZIndex;
         }
-        reorderLayers(1);
+        reorderLayers(false);
 
         drawRoutes(true);
     }
 
-    function reorderLayers(mode) {
+    async function reorderLayers(restoreOriginalOrder) {
         if (baseZIndex == -1) return;
         if (originalZIndices.length == 0) {
             for (let i = 0; i < WME_LAYERS_TO_MOVE.length; i++) {
@@ -1247,32 +1221,32 @@
         for (let i = 0; i < WME_LAYERS_TO_MOVE.length; i++) {
             let z = -1;
             try {
-                z = sdk.Map.getLayerZIndex({layerName: WME_LAYERS_TO_MOVE[i]});
-                if (mode) {
+                z = await sdk.Map.getLayerZIndex({layerName: WME_LAYERS_TO_MOVE[i]});
+                if (restoreOriginalOrder) {
+                    if (z != originalZIndices[i]) {
+                        await sdk.Map.setLayerZIndex({layerName: WME_LAYERS_TO_MOVE[i], zIndex: originalZIndices[i]});
+                        await sdk.Map.redrawLayer({layerName: WME_LAYERS_TO_MOVE[i]});
+                    }
+                } else {
                     if (originalZIndices[i] == -1) {
                         originalZIndices[i] = z;
                     }
                     if (z != baseZIndex - WME_LAYERS_TO_MOVE.length + i) {
-                        sdk.Map.setLayerZIndex({layerName: WME_LAYERS_TO_MOVE[i], zIndex: baseZIndex - WME_LAYERS_TO_MOVE.length + i});
-                        sdk.Map.redrawLayer({layerName: WME_LAYERS_TO_MOVE[i]});
-                    }
-                } else {
-                    if (z != originalZIndices[i]) {
-                        sdk.Map.setLayerZIndex({layerName: WME_LAYERS_TO_MOVE[i], zIndex: originalZIndices[i]});
-                        sdk.Map.redrawLayer({layerName: WME_LAYERS_TO_MOVE[i]});
+                        await sdk.Map.setLayerZIndex({layerName: WME_LAYERS_TO_MOVE[i], zIndex: baseZIndex - WME_LAYERS_TO_MOVE.length + i});
+                        await sdk.Map.redrawLayer({layerName: WME_LAYERS_TO_MOVE[i]});
                     }
                 }
             } catch (ex) {
                 if (!alreadyReportedWMELayer) {
-                    error("WME layer " + WME_LAYERS_TO_MOVE[i] + " not found: " + ex);
+                    error("Failed to move WME layer " + WME_LAYERS_TO_MOVE[i] + ": " + ex);
                     alreadyReportedWMELayer = true;
                 }
             }
         }
     }
 
-    function drawRoutes(recreate) {
-        sdk.Map.removeAllFeaturesFromLayer({layerName: ROUTE_LAYER_NAME});
+    async function drawRoutes(recreate) {
+        await sdk.Map.removeAllFeaturesFromLayer({layerName: ROUTE_LAYER_NAME});
         if (recreate) {
             storedFeatures = [];
             for (let i = routesShown.length - 1; i >= 0; i--) {
@@ -1283,7 +1257,7 @@
                 createRouteFeatures(routeSelected)
             }
         }
-        sdk.Map.addFeaturesToLayer({
+        await sdk.Map.addFeaturesToLayer({
             layerName: ROUTE_LAYER_NAME,
             features: storedFeatures
         });
@@ -1392,7 +1366,7 @@
         getByID('sidepanel-b').value = lon2 + lat2;
     }
 
-    function livemapRoute() {
+    async function livemapRoute() {
 
         if (!options.enableScript) return;
         if (waitingForRoute) return;
@@ -1451,7 +1425,7 @@
         let objprog1 = getByID('button-livemap');
         objprog1.style.backgroundColor = '#FF8000';
 
-        createMarkers(x1, y1, x2, y2);
+        await createMarkers(x1, y1, x2, y2);
 
         if (pastedlink) {
             clickA();
@@ -1519,8 +1493,8 @@
         });
     }
 
-    function onFirstClick(event) {
-        sdk.Events.stopLayerEventsTracking({layerName: MARKER_LAYER_NAME});
+    async function onFirstClick(event) {
+        await sdk.Events.stopLayerEventsTracking({layerName: MARKER_LAYER_NAME});
         sdk.Events.off({
             eventName: "wme-map-mouse-down",
             eventHandler: startFirstClick
@@ -1531,7 +1505,7 @@
             eventName: "wme-map-mouse-down",
             eventHandler: startSecondClick
         });
-        let markerLocationPixel = sdk.Map.getMapPixelFromLonLat({
+        let markerLocationPixel = await sdk.Map.getMapPixelFromLonLat({
             lonLat: {
                 lon: markerMoving == "A" ? pointA.lon : pointB.lon,
                 lat: markerMoving == "A" ? pointA.lat : pointB.lat
@@ -1546,9 +1520,9 @@
         });
     }
 
-    function onMouseMoveWithMarker(id, x, y) {
-        let newLocation = sdk.Map.getLonLatFromMapPixel({x: x, y: y});
-        moveMarker(id, newLocation.lon, newLocation.lat);
+    async function onMouseMoveWithMarker(id, x, y) {
+        let newLocation = await sdk.Map.getLonLatFromMapPixel({x: x, y: y});
+        await moveMarker(id, newLocation.lon, newLocation.lat);
     }
 
     function startSecondClick(event) {
@@ -1581,7 +1555,7 @@
         });
     }
 
-    function onSecondClick(event) {
+    async function onSecondClick(event) {
         sdk.Events.off({
             eventName: "wme-map-mouse-down",
             eventHandler: startSecondClick
@@ -1595,7 +1569,7 @@
             eventHandler: cancelSecondClick
         });
         mouseEnterHandler({featureId: markerMoving});
-        sdk.Events.trackLayerEvents({layerName: MARKER_LAYER_NAME});
+        await sdk.Events.trackLayerEvents({layerName: MARKER_LAYER_NAME});
 
         let lon1 = parseInt(pointA.lon * 1000000.0 + 0.5) / 1000000.0;
         let lat1 = parseInt(pointA.lat * 1000000.0 + 0.5) / 1000000.0;
@@ -1656,25 +1630,71 @@
 
     function clickEnableScript() {
         options.enableScript = (getByID('enablescript').checked === true);
-
-        if (!options.enableScript) {
-            getByID('sidepanel').style.color = "#A0A0A0";
-
-            getByID('summaries').style.visibility = 'hidden';
-
-            sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: false});
-            sdk.Map.removeAllFeaturesFromLayer({layerName: ROUTE_LAYER_NAME});
-            reorderLayers(0);
-        }
-        else {
-            getByID('sidepanel').style.color = "";
-            sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: true});
-            if (routesShown.length > 0) drawRoutes(false);
-            reorderLayers(1);
-        }
+        if (options.enableScript) restartScriptFunctions();
+        else stopScriptFunctions();
     }
 
-    function clickReverseRoute() {
+    function restartScriptFunctions() {
+        if (routesShown.length > 0) drawRoutes(false);
+        reorderLayers(false);
+        sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: true});
+        sdk.Map.setLayerVisibility({layerName: ROUTE_LAYER_NAME, visibility: true});
+
+        startScriptFunctions()
+    }
+
+    function startScriptFunctions() {
+        getByID('sidepanel').style.color = "";
+
+        sdk.Events.on({
+            eventName: "wme-map-data-loaded",
+            eventHandler: onMapDataLoaded
+        });
+        sdk.Events.on({
+            eventName: "wme-map-move-end",
+            eventHandler: onMapMoveEnd
+        });
+        sdk.Events.on({
+            eventName: "wme-layer-feature-mouse-enter",
+            eventHandler: mouseEnterHandler
+        });
+        sdk.Events.on({
+            eventName: "wme-layer-feature-mouse-leave",
+            eventHandler: mouseLeaveHandler
+        });
+        sdk.Events.trackLayerEvents({layerName: MARKER_LAYER_NAME});
+
+        loopWMERouteSpeeds();
+    }
+
+    function stopScriptFunctions() {
+        reorderLayers(true);
+        sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: false});
+        sdk.Map.setLayerVisibility({layerName: ROUTE_LAYER_NAME, visibility: false});
+
+        getByID('sidepanel').style.color = "#A0A0A0";
+        getByID('summaries').style.visibility = 'hidden';
+
+        sdk.Events.off({
+            eventName: "wme-map-data-loaded",
+            eventHandler: onMapDataLoaded
+        });
+        sdk.Events.off({
+            eventName: "wme-map-move-end",
+            eventHandler: onMapMoveEnd
+        });
+        sdk.Events.off({
+            eventName: "wme-layer-feature-mouse-enter",
+            eventHandler: mouseEnterHandler
+        });
+        sdk.Events.off({
+            eventName: "wme-layer-feature-mouse-leave",
+            eventHandler: mouseLeaveHandler
+        });
+        sdk.Events.stopLayerEventsTracking({layerName: MARKER_LAYER_NAME});
+    }
+
+    async function clickReverseRoute() {
         if (!options.enableScript || waitingForRoute) return;
         let newA = [pointB.lon, pointB.lat];
         let newB = [pointA.lon, pointA.lat];
@@ -1682,7 +1702,7 @@
             getByID('sidepanel-a').value = newA[0].toFixed(6) + ", " + newA[1].toFixed(6);
             getByID('sidepanel-b').value = newB[0].toFixed(6) + ", " + newB[1].toFixed(6);
         }
-        createMarkers(newA[0], newA[1], newB[0], newB[1]);
+        await createMarkers(newA[0], newA[1], newB[0], newB[1]);
         requestRouteFromLiveMap(false);
     }
 
