@@ -216,6 +216,25 @@
     }
 
     async function initializeScript() {
+        await createScriptTab();
+
+        resetRoutingOptions();
+        loadRouteSpeedsOptions();
+        if (!options.enableScript) getByID('sidepanel').style.color = "#A0A0A0";
+
+        registerTabEvents();
+
+        await Promise.all([createMarkerLayer(), createRouteLayer(), updateTopCountry()]);
+
+        window.addEventListener("beforeunload", saveRouteSpeedsOptions, true);
+        log(SCRIPT_VERSION + " loaded.");
+
+        if (options.enableScript) {
+            startScriptFunctions()
+        }
+    }
+
+    async function createScriptTab() {
         $('head').append([
             '<style>',
             'label[for^="' + SCRIPT_ID + '-"] { margin-right: 10px;padding-left: 19px; }',
@@ -418,56 +437,6 @@
             '.' + SCRIPT_ID + '_header_hov                  { display:inline-block; width:12px; height:12px; text-align:center; border-radius:2px; margin-right:3px; position:relative; top:2px; }' +
             '</style>' +
             '</div>';
-
-        resetRoutingOptions();
-        loadRouteSpeedsOptions();
-
-        if (!options.enableScript) getByID('sidepanel').style.color = "#A0A0A0";
-
-        getByID('enablescript').onclick = clickEnableScript;
-        getByID('remember-enabled').onclick = changeRememberEnabled;
-        getByID('require-tab').onclick = clickRequireTab;
-        getByID('clear-selection').onclick = clickClearSelection;
-        getByID('showLabels').onclick = clickShowLabels;
-        getByID('showSpeeds').onclick = clickShowSpeeds;
-        getByID('usemiles').onclick = clickUseMiles;
-        getByID('routetext').onclick = clickShowRouteText;
-        getByID('getalternatives').onclick = clickGetAlternatives;
-        getByID('maxroutes').onchange = clickMaxRoutes;
-        getByID('livetraffic').onclick = clickLiveTraffic;
-        getByID('avoidtolls').onclick = clickAvoidTolls;
-        getByID('avoidfreeways').onclick = clickAvoidFreeways;
-        getByID('unpaved-rule').onchange = changeUnpavedRule;
-        getByID('routetype').onchange = clickRouteType;
-        getByID('allowuturns').onclick = clickAllowUTurns;
-        getByID('sortresults').onclick = clickSortResults;
-        getByID('userbs').onclick = clickUseRBS;
-        getByID('avoiddifficult').onclick = clickAvoidDifficult;
-        getByID('avoidferries').onclick = clickAvoidFerries;
-        getByID('vehicletype').onchange = clickVehicleType;
-        getByID('sortby').onchange = changeSortBy;
-
-        getByID('sidepanel-a').onkeydown = enterAB;
-        getByID('sidepanel-b').onkeydown = enterAB;
-
-        getByID('button-livemap').onclick = livemapRouteClick;
-        getByID('button-reverse').onclick = clickReverseRoute;
-        getByID('reset-routing-options').onclick = resetRoutingOptionsClick;
-
-        getByID('hour').onchange = hourChange;
-        getByID('day').onchange = dayChange;
-
-        getByID('button-A').onclick = clickA;
-        getByID('button-B').onclick = clickB;
-
-        await Promise.all([updateTopCountry(), createMarkerLayer(), createRouteLayer()]);
-
-        window.addEventListener("beforeunload", saveRouteSpeedsOptions, true);
-        log(SCRIPT_VERSION + " loaded.");
-
-        if (options.enableScript) {
-            startScriptFunctions()
-        }
     }
 
     function getCheckboxHtml(idSuffix, text, title, divCss = {}, labelCss = {}) {
@@ -476,10 +445,6 @@
             $('<input>', { id: id, type: 'checkbox' }),
             $('<label>', { for: id, title: title }).text(text).css(labelCss)
         ).css(divCss)[0].outerHTML;
-    }
-
-    function saveRouteSpeedsOptions() {
-        localStorage.setItem(SAVED_OPTIONS_KEY, JSON.stringify(options));
     }
 
     function resetRoutingOptions() {
@@ -530,6 +495,48 @@
         getByID('avoidferries').checked = options.avoidFerries;
         getByID('vehicletype').value = options.vehicleType;
         getByID('sortby').value = options.sortBy;
+    }
+
+    function saveRouteSpeedsOptions() {
+        localStorage.setItem(SAVED_OPTIONS_KEY, JSON.stringify(options));
+    }
+
+    function registerTabEvents() {
+        getByID('enablescript').onclick = clickEnableScript;
+        getByID('remember-enabled').onclick = changeRememberEnabled;
+        getByID('require-tab').onclick = clickRequireTab;
+        getByID('clear-selection').onclick = clickClearSelection;
+        getByID('showLabels').onclick = clickShowLabels;
+        getByID('showSpeeds').onclick = clickShowSpeeds;
+        getByID('usemiles').onclick = clickUseMiles;
+        getByID('routetext').onclick = clickShowRouteText;
+        getByID('getalternatives').onclick = clickGetAlternatives;
+        getByID('maxroutes').onchange = clickMaxRoutes;
+        getByID('livetraffic').onclick = clickLiveTraffic;
+        getByID('avoidtolls').onclick = clickAvoidTolls;
+        getByID('avoidfreeways').onclick = clickAvoidFreeways;
+        getByID('unpaved-rule').onchange = changeUnpavedRule;
+        getByID('routetype').onchange = clickRouteType;
+        getByID('allowuturns').onclick = clickAllowUTurns;
+        getByID('sortresults').onclick = clickSortResults;
+        getByID('userbs').onclick = clickUseRBS;
+        getByID('avoiddifficult').onclick = clickAvoidDifficult;
+        getByID('avoidferries').onclick = clickAvoidFerries;
+        getByID('vehicletype').onchange = clickVehicleType;
+        getByID('sortby').onchange = changeSortBy;
+
+        getByID('sidepanel-a').onkeydown = enterAB;
+        getByID('sidepanel-b').onkeydown = enterAB;
+
+        getByID('button-livemap').onclick = livemapRouteClick;
+        getByID('button-reverse').onclick = clickReverseRoute;
+        getByID('reset-routing-options').onclick = resetRoutingOptionsClick;
+
+        getByID('hour').onchange = hourChange;
+        getByID('day').onchange = dayChange;
+
+        getByID('button-A').onclick = clickA;
+        getByID('button-B').onclick = clickB;
     }
 
     async function createMarkerLayer() {
