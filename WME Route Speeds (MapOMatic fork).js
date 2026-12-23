@@ -2,7 +2,7 @@
 // @name         WME Route Speeds (MapOMatic fork)
 // @description  Shows segment speeds in a route.
 // @include      /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor\/?.*$/
-// @version      2026.12.21.0
+// @version      2026.12.23.0
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @namespace    https://greasyfork.org/en/scripts/369630-wme-route-speeds-mapomatic-fork
@@ -15,7 +15,7 @@
 // @connect      waze.com
 // ==/UserScript==
 
-/* global getWmeSdk, $, jQuery, WazeWrap, turf */
+/* global getWmeSdk, $, WazeWrap, turf */
 (function () {
     "use strict";
 
@@ -154,15 +154,15 @@
     let pointA = {};
     let pointB = {};
 
-    let tabStatus = 0;
-    let jQueryStatus = 0;
+    let interval;
+    let tabEverOpened = false;
+    let tabOpenAtLastCheck = false;
 
-    let z17_reached = false;
+    let selectionEmpty = true;
+
     let baseZIndex = -1;
     let originalZIndices = [];
     let alreadyReportedWMELayer = false;
-
-    let twoSegmentsSelected = false;
 
     let normalRoutesReceived = 0;
     let routesReceived = [];
@@ -223,8 +223,16 @@
         if (!options.enableScript) getByID('sidepanel').style.color = "#A0A0A0";
 
         registerTabEvents();
+        sdk.Events.on({
+            eventName: "wme-layer-feature-mouse-enter",
+            eventHandler: mouseEnterHandler
+        });
+        sdk.Events.on({
+            eventName: "wme-layer-feature-mouse-leave",
+            eventHandler: mouseLeaveHandler
+        });
 
-        await Promise.all([createMarkerLayer(), createRouteLayer(), updateTopCountry()]);
+        await Promise.all([createMarkerLayer(), createRouteLayer()]);
 
         window.addEventListener("beforeunload", saveRouteSpeedsOptions, true);
         log(SCRIPT_VERSION + " loaded.");
@@ -660,78 +668,53 @@
     }
 
     //--------------------------------------------------------------------------
-    // Main loop function
+    // Starting and stopping script operation
 
-    async function loopWMERouteSpeeds() {
-        if (!options.enableScript) return;
+    function startScriptFunctions() {
+        getByID('sidepanel').style.color = "";
+        updateTopCountry();
 
-        let tabOpenedOnce = $('#user-tabs #' + SCRIPT_ID + '-tab-label').parent().parent().attr('aria-expanded') == "true";
+        reorderLayers(false);
+        sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: true});
+
+        sdk.Events.on({eventName: "wme-map-data-loaded", eventHandler: onMapDataLoaded});
+        sdk.Events.on({eventName: "wme-map-move-end", eventHandler: onMapMoveEnd});
+        if (tabEverOpened) sdk.Events.on({eventName: "wme-selection-changed", eventHandler: onSelectionChanged});
+        sdk.Events.trackLayerEvents({layerName: MARKER_LAYER_NAME});
+
+        checkTabStatus();
+        if (tabEverOpened) onSelectionChanged();
+        interval = window.setInterval(checkTabStatus, 500);
+    }
+
+    function stopScriptFunctions() {
+        getByID('sidepanel').style.color = "#A0A0A0";
+        getByID('summaries').style.visibility = 'hidden'; // not working?
+
+        reorderLayers(true);
+        sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: false});
+        sdk.Map.removeAllFeaturesFromLayer({layerName: ROUTE_LAYER_NAME});
+
+        sdk.Events.off({eventName: "wme-map-data-loaded", eventHandler: onMapDataLoaded});
+        sdk.Events.off({eventName: "wme-map-move-end", eventHandler: onMapMoveEnd});
+        if (tabEverOpened) sdk.Events.off({eventName: "wme-selection-changed", eventHandler: onSelectionChanged});
+        sdk.Events.stopLayerEventsTracking({layerName: MARKER_LAYER_NAME});
+
+        window.clearInterval(interval);
+    }
+
+    //--------------------------------------------------------------------------
+    // Loop function to track status of script tab
+
+    function checkTabStatus() {
         let tabOpen = $('#user-tabs #' + SCRIPT_ID + '-tab-label').parent().parent().parent().hasClass("active");
-        if (tabOpenedOnce) {
-            if (tabStatus !== 2) {
-                tabStatus = 2;
-                await Promise.all([sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: true}),
-                                   sdk.Map.setLayerVisibility({layerName: ROUTE_LAYER_NAME, visibility: true})]);
-                reorderLayers(false);
-            }
-        } else {
-            if (tabStatus !== 1) {
-                tabStatus = 1;
-                await Promise.all([sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: false}),
-                                   sdk.Map.setLayerVisibility({layerName: ROUTE_LAYER_NAME, visibility: false})]);
-                reorderLayers(true);
-            }
-            setTimeout(loopWMERouteSpeeds, 500);
-            return;
-        }
-
-        if (jQueryStatus === 1) {
-            jQueryStatus = 2;
-            log('jQuery reloaded ver. ' + jQuery.fn.jquery);
-        }
-        if (jQueryStatus === 0) {
-            if (typeof jQuery === 'undefined') {
-                log('jQuery current ver. ' + jQuery.fn.jquery);
-                let script = document.createElement('script');
-                script.type = "text/javascript";
-                script.src = "https://ajax.googleapis.com/ajax/libs/jquery/1.9.1/jquery.min.js";
-                //script.src = "https://ajax.googleapis.com/ajax/libs/jquery/1.11.0/jquery.min.js";
-                document.getElementsByTagName('head')[0].appendChild(script);
-                jQueryStatus = 1;
+        if (!tabOpenAtLastCheck && tabOpen) {
+            onSelectionChanged();
+            if (!tabEverOpened) {
+                tabEverOpened = true;
+                sdk.Events.on({eventName: "wme-selection-changed", eventHandler: onSelectionChanged});
             }
         }
-
-        let selection = await sdk.Editing.getSelection();
-        let selectedIDs = [];
-        if (selection !== null && selection.objectType == "segment") selectedIDs = selection.ids;
-        if (selectedIDs.length == 2 && (tabOpen || !options.requireTab)) {
-            if (!twoSegmentsSelected) {
-                twoSegmentsSelected = true;
-                let midpointA = await getSegmentMidpoint(selectedIDs[0]);
-                let midpointB = await getSegmentMidpoint(selectedIDs[selectedIDs.length - 1]);
-                if (getByID('sidepanel-a') !== undefined) {
-                    getByID('sidepanel-a').value = midpointA[0].toFixed(6) + ", " + midpointA[1].toFixed(6);
-                    getByID('sidepanel-b').value = midpointB[0].toFixed(6) + ", " + midpointB[1].toFixed(6);
-                }
-                await createMarkers(midpointA[0], midpointA[1], midpointB[0], midpointB[1]);
-                await requestRouteFromLiveMap(options.clearSelection);
-            }
-        } else if (selectedIDs.length == 1) {
-            if (twoSegmentsSelected) {
-                twoSegmentsSelected = false;
-                await sdk.Map.removeAllFeaturesFromLayer({layerName: ROUTE_LAYER_NAME});
-                getByID('summaries').style.visibility = 'hidden';
-            }
-        }
-
-        if (!z17_reached) {
-            if (await sdk.Map.getZoomLevel() >= 17) {
-                z17_reached = true;
-                await switchRoute();
-            }
-        }
-
-        setTimeout(loopWMERouteSpeeds, 500);
     }
 
     //--------------------------------------------------------------------------
@@ -1104,7 +1087,7 @@
 
         GM_xmlhttpRequest({
             method: "GET",
-            url: url + "?" + jQuery.param(data, true),
+            url: url + "?" + $.param(data, true),
             headers: {
                 "Content-Type": "application/json"
             },
@@ -1264,7 +1247,7 @@
                 createRouteFeatures(routeSelected)
             }
         }
-        await sdk.Map.addFeaturesToLayer({
+        sdk.Map.addFeaturesToLayer({
             layerName: ROUTE_LAYER_NAME,
             features: storedFeatures
         });
@@ -1442,17 +1425,40 @@
     }
 
     //--------------------------------------------------------------------------
-    // Map event handlers
+    // General WME event handlers
 
     function onMapDataLoaded(event) {
-        if (!options.enableScript) return;
         updateTopCountry();
     }
 
     function onMapMoveEnd(event) {
-        if (!options.enableScript) return;
-        drawRoutes(false);
+        if (routesShown.length > 0 && selectionEmpty) drawRoutes(false);
     }
+
+    async function onSelectionChanged(event) { // problem due to being called twice in quick succession
+        let selection = await sdk.Editing.getSelection();
+        if (selection == null) {
+            selectionEmpty = true;
+            if (routesShown.length > 0) drawRoutes(false);
+        } else if (selection.objectType == "segment" && selection.ids.length == 2) {
+            if ($('#user-tabs #' + SCRIPT_ID + '-tab-label').parent().parent().parent().hasClass("active") || !options.requireTab) {
+                let [midpointA, midpointB] = await Promise.all([getSegmentMidpoint(selection.ids[0]),
+                                                                getSegmentMidpoint(selection.ids[selection.ids.length - 1])]);
+                if (getByID('sidepanel-a') !== undefined) {
+                    getByID('sidepanel-a').value = midpointA[0].toFixed(6) + ", " + midpointA[1].toFixed(6);
+                    getByID('sidepanel-b').value = midpointB[0].toFixed(6) + ", " + midpointB[1].toFixed(6);
+                }
+                await createMarkers(midpointA[0], midpointA[1], midpointB[0], midpointB[1]);
+                requestRouteFromLiveMap(options.clearSelection);
+            }
+        } else {
+            selectionEmpty = false;
+            sdk.Map.removeAllFeaturesFromLayer({layerName: ROUTE_LAYER_NAME});
+        }
+    }
+
+    //--------------------------------------------------------------------------
+    // Mouse event handlers
 
     function mouseEnterHandler(event) {
         if (!startFirstClickRegistered) {
@@ -1637,68 +1643,8 @@
 
     function clickEnableScript() {
         options.enableScript = (getByID('enablescript').checked === true);
-        if (options.enableScript) restartScriptFunctions();
+        if (options.enableScript) startScriptFunctions();
         else stopScriptFunctions();
-    }
-
-    function restartScriptFunctions() {
-        if (routesShown.length > 0) drawRoutes(false);
-        reorderLayers(false);
-        sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: true});
-        sdk.Map.setLayerVisibility({layerName: ROUTE_LAYER_NAME, visibility: true});
-
-        startScriptFunctions()
-    }
-
-    function startScriptFunctions() {
-        getByID('sidepanel').style.color = "";
-
-        sdk.Events.on({
-            eventName: "wme-map-data-loaded",
-            eventHandler: onMapDataLoaded
-        });
-        sdk.Events.on({
-            eventName: "wme-map-move-end",
-            eventHandler: onMapMoveEnd
-        });
-        sdk.Events.on({
-            eventName: "wme-layer-feature-mouse-enter",
-            eventHandler: mouseEnterHandler
-        });
-        sdk.Events.on({
-            eventName: "wme-layer-feature-mouse-leave",
-            eventHandler: mouseLeaveHandler
-        });
-        sdk.Events.trackLayerEvents({layerName: MARKER_LAYER_NAME});
-
-        loopWMERouteSpeeds();
-    }
-
-    function stopScriptFunctions() {
-        reorderLayers(true);
-        sdk.Map.setLayerVisibility({layerName: MARKER_LAYER_NAME, visibility: false});
-        sdk.Map.setLayerVisibility({layerName: ROUTE_LAYER_NAME, visibility: false});
-
-        getByID('sidepanel').style.color = "#A0A0A0";
-        getByID('summaries').style.visibility = 'hidden';
-
-        sdk.Events.off({
-            eventName: "wme-map-data-loaded",
-            eventHandler: onMapDataLoaded
-        });
-        sdk.Events.off({
-            eventName: "wme-map-move-end",
-            eventHandler: onMapMoveEnd
-        });
-        sdk.Events.off({
-            eventName: "wme-layer-feature-mouse-enter",
-            eventHandler: mouseEnterHandler
-        });
-        sdk.Events.off({
-            eventName: "wme-layer-feature-mouse-leave",
-            eventHandler: mouseLeaveHandler
-        });
-        sdk.Events.stopLayerEventsTracking({layerName: MARKER_LAYER_NAME});
     }
 
     async function clickReverseRoute() {
@@ -1715,18 +1661,18 @@
 
     function clickShowLabels() {
         options.showLabels = (getByID('showLabels').checked === true);
-        drawRoutes(true);
+        if (routesShown.length > 0 && selectionEmpty) drawRoutes(true);
     }
 
     function clickShowSpeeds() {
         options.showSpeeds = (getByID('showSpeeds').checked === true);
-        drawRoutes(true);
+        if (routesShown.length > 0 && selectionEmpty) drawRoutes(true);
     }
 
     function clickUseMiles() {
         options.useMiles = (getByID('usemiles').checked === true);
         createSummaries();
-        drawRoutes(options.showLabels && options.showSpeeds);
+        if (routesShown.length > 0 && selectionEmpty) drawRoutes(options.showLabels && options.showSpeeds);
     }
 
     function clickShowRouteText() {
