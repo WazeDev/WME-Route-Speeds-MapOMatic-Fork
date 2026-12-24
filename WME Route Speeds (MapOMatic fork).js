@@ -2,7 +2,7 @@
 // @name         WME Route Speeds (MapOMatic fork)
 // @description  Shows segment speeds in a route.
 // @include      /^https:\/\/(www|beta)\.waze\.com\/(?!user\/)(.{2,6}\/)?editor\/?.*$/
-// @version      2026.12.23.0
+// @version      2026.12.24.0
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @namespace    https://greasyfork.org/en/scripts/369630-wme-route-speeds-mapomatic-fork
@@ -154,11 +154,7 @@
     let pointA = {};
     let pointB = {};
 
-    let interval;
     let tabEverOpened = false;
-    let tabOpenAtLastCheck = false;
-
-    let selectionEmpty = true;
 
     let baseZIndex = -1;
     let originalZIndices = [];
@@ -510,6 +506,8 @@
     }
 
     function registerTabEvents() {
+        $('#user-tabs #' + SCRIPT_ID + '-tab-label').parent().parent().parent().on("click", onTabOpened);
+
         getByID('enablescript').onclick = clickEnableScript;
         getByID('remember-enabled').onclick = changeRememberEnabled;
         getByID('require-tab').onclick = clickRequireTab;
@@ -679,12 +677,12 @@
 
         sdk.Events.on({eventName: "wme-map-data-loaded", eventHandler: onMapDataLoaded});
         sdk.Events.on({eventName: "wme-map-move-end", eventHandler: onMapMoveEnd});
-        if (tabEverOpened) sdk.Events.on({eventName: "wme-selection-changed", eventHandler: onSelectionChanged});
+        tabEverOpened = $('#user-tabs #' + SCRIPT_ID + '-tab-label').parent().parent().attr('aria-expanded') == "true";
+        if (tabEverOpened) {
+            onTabOpened();
+            sdk.Events.on({eventName: "wme-selection-changed", eventHandler: onSelectionChanged});
+        }
         sdk.Events.trackLayerEvents({layerName: MARKER_LAYER_NAME});
-
-        checkTabStatus();
-        if (tabEverOpened) onSelectionChanged();
-        interval = window.setInterval(checkTabStatus, 500);
     }
 
     function stopScriptFunctions() {
@@ -699,22 +697,6 @@
         sdk.Events.off({eventName: "wme-map-move-end", eventHandler: onMapMoveEnd});
         if (tabEverOpened) sdk.Events.off({eventName: "wme-selection-changed", eventHandler: onSelectionChanged});
         sdk.Events.stopLayerEventsTracking({layerName: MARKER_LAYER_NAME});
-
-        window.clearInterval(interval);
-    }
-
-    //--------------------------------------------------------------------------
-    // Loop function to track status of script tab
-
-    function checkTabStatus() {
-        let tabOpen = $('#user-tabs #' + SCRIPT_ID + '-tab-label').parent().parent().parent().hasClass("active");
-        if (!tabOpenAtLastCheck && tabOpen) {
-            onSelectionChanged();
-            if (!tabEverOpened) {
-                tabEverOpened = true;
-                sdk.Events.on({eventName: "wme-selection-changed", eventHandler: onSelectionChanged});
-            }
-        }
     }
 
     //--------------------------------------------------------------------------
@@ -1432,28 +1414,22 @@
     }
 
     function onMapMoveEnd(event) {
-        if (routesShown.length > 0 && selectionEmpty) drawRoutes(false);
+        if (routesShown.length > 0) drawRoutes(false);
     }
 
-    async function onSelectionChanged(event) { // problem due to being called twice in quick succession
+    async function onSelectionChanged(event) {
         let selection = await sdk.Editing.getSelection();
-        if (selection == null) {
-            selectionEmpty = true;
-            if (routesShown.length > 0) drawRoutes(false);
-        } else if (selection.objectType == "segment" && selection.ids.length == 2) {
-            if ($('#user-tabs #' + SCRIPT_ID + '-tab-label').parent().parent().parent().hasClass("active") || !options.requireTab) {
-                let [midpointA, midpointB] = await Promise.all([getSegmentMidpoint(selection.ids[0]),
-                                                                getSegmentMidpoint(selection.ids[selection.ids.length - 1])]);
-                if (getByID('sidepanel-a') !== undefined) {
-                    getByID('sidepanel-a').value = midpointA[0].toFixed(6) + ", " + midpointA[1].toFixed(6);
-                    getByID('sidepanel-b').value = midpointB[0].toFixed(6) + ", " + midpointB[1].toFixed(6);
-                }
-                await createMarkers(midpointA[0], midpointA[1], midpointB[0], midpointB[1]);
-                requestRouteFromLiveMap(options.clearSelection);
+        if (selection == null || selection.objectType != "segment" || selection.ids.length != 2) return;
+        let tabOpen = $('#user-tabs #' + SCRIPT_ID + '-tab-label').parent().parent().parent().hasClass("active");
+        if (tabOpen || !options.requireTab) {
+            let [midpointA, midpointB] = await Promise.all([getSegmentMidpoint(selection.ids[0]),
+                                                            getSegmentMidpoint(selection.ids[selection.ids.length - 1])]);
+            if (getByID('sidepanel-a') !== undefined) {
+                getByID('sidepanel-a').value = midpointA[0].toFixed(6) + ", " + midpointA[1].toFixed(6);
+                getByID('sidepanel-b').value = midpointB[0].toFixed(6) + ", " + midpointB[1].toFixed(6);
             }
-        } else {
-            selectionEmpty = false;
-            sdk.Map.removeAllFeaturesFromLayer({layerName: ROUTE_LAYER_NAME});
+            await createMarkers(midpointA[0], midpointA[1], midpointB[0], midpointB[1]);
+            requestRouteFromLiveMap(options.clearSelection);
         }
     }
 
@@ -1601,6 +1577,15 @@
     //--------------------------------------------------------------------------
     // Sidebar event handlers
 
+    function onTabOpened() {
+        if (!options.enableScript) return;
+        if (!tabEverOpened) {
+            tabEverOpened = true;
+            sdk.Events.on({eventName: "wme-selection-changed", eventHandler: onSelectionChanged});
+        }
+        onSelectionChanged();
+    }
+
     function changeRememberEnabled() {
         options.rememberEnabled = getByID('remember-enabled').value;
     }
@@ -1661,18 +1646,18 @@
 
     function clickShowLabels() {
         options.showLabels = (getByID('showLabels').checked === true);
-        if (routesShown.length > 0 && selectionEmpty) drawRoutes(true);
+        if (routesShown.length > 0) drawRoutes(true);
     }
 
     function clickShowSpeeds() {
         options.showSpeeds = (getByID('showSpeeds').checked === true);
-        if (routesShown.length > 0 && selectionEmpty) drawRoutes(true);
+        if (routesShown.length > 0) drawRoutes(true);
     }
 
     function clickUseMiles() {
         options.useMiles = (getByID('usemiles').checked === true);
         createSummaries();
-        if (routesShown.length > 0 && selectionEmpty) drawRoutes(options.showLabels && options.showSpeeds);
+        if (routesShown.length > 0) drawRoutes(options.showLabels && options.showSpeeds);
     }
 
     function clickShowRouteText() {
